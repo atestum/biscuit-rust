@@ -85,12 +85,23 @@ jobs:
 
   advisories:
     runs-on: ubuntu-latest
+    env:
+      CARGO_DENY_VERSION: 0.22.1
+      CARGO_DENY_SHA256: 13f7e825e9cb811c2f8de63f29b0f45851dfb53004029f0f2501af524728364d
 
     steps:
       - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check advisories bans sources
+      - name: Install cargo-deny
+        run: |
+          archive="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${archive}"
+          echo "${CARGO_DENY_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum -c
+          tar -xzf "${RUNNER_TEMP}/${archive}" --strip-components=1 -C "${RUNNER_TEMP}" \
+            "cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny"
+      - name: Run cargo-deny
+        run: |
+          "${RUNNER_TEMP}/cargo-deny" check advisories bans sources
 
   capi:
     runs-on: ubuntu-latest
