@@ -17,21 +17,78 @@ use prost::Message;
 use super::error;
 use super::token::Block;
 use crate::Algorithm;
-use crate::crypto::{ExternalSignature, SerializePrivateKey, Sign, Verify};
+use crate::crypto::{ExternalSignature, SerializePrivateKey, SerializePublicKey, Sign, Verify};
 use crate::crypto::Signature;
 use crate::datalog::SymbolTable;
 use crate::token::RootKeyProvider;
 use crate::token::DATALOG_3_3;
-use crate::token::public_keys::PublicKeyData;
+use crate::error::{BlockLimit, TokenLimit};
+use crate::token::limits::{BlockLimits, DeserializationLimits};
 
 /// Structures generated from the Protobuf schema
+#[cfg(feature = "unsafe-protobuf-access")]
+#[cfg_attr(feature = "docsrs", doc(cfg(feature = "unsafe-protobuf-access")))]
 pub mod schema; /*{
                     include!(concat!(env!("OUT_DIR"), "/biscuit.format.schema.rs"));
                 }*/
+#[cfg(not(feature = "unsafe-protobuf-access"))]
+pub(crate) mod schema;
 
+#[cfg(feature = "unsafe-protobuf-access")]
+#[cfg_attr(feature = "docsrs", doc(cfg(feature = "unsafe-protobuf-access")))]
 pub mod convert;
+#[cfg(not(feature = "unsafe-protobuf-access"))]
+pub(crate) mod convert;
 
 use self::convert::*;
+
+/// parses a signed block with the symbols and public keys defined by the previous first party
+/// blocks, adding its own tables to `symbols` if it is a first party block
+///
+/// `block_id` is the index of the block in the token (0 is the authority block)
+pub(crate) fn parse_block<NK, EK: SerializePublicKey>(
+    block: &crypto::Block<NK, EK>,
+    block_id: usize,
+    symbols: &mut SymbolTable,
+    limits: &BlockLimits,
+) -> Result<Block, error::Token> {
+    if block.data.len() > limits.max_block_size {
+        return Err(BlockLimit::BlockTooLarge.in_block(block_id).into());
+    }
+    let proto = schema::Block::decode(&block.data[..]).map_err(|e| {
+        let name = if block_id == 0 {
+            "authority block"
+        } else {
+            "block"
+        };
+        error::Format::BlockDeserializationError(format!("error deserializing {name}: {e:?}"))
+    })?;
+    let external_key = block.external_signature.as_ref().map(|ex| &ex.public_key);
+    proto_block_to_token_block(
+        &proto,
+        external_key,
+        Some(symbols),
+        Some((limits, block_id)),
+    )
+    .map_err(Into::into)
+}
+
+/// checks the limits which apply to every signed block, before it is decoded
+fn check_signed_block_limits(
+    block: &schema::SignedBlock,
+    block_id: usize,
+    limits: &DeserializationLimits,
+) -> Result<(), error::Format> {
+    if let Some(allowed) = &limits.allowed_internal_signing_algorithms {
+        if !allowed.contains(&Algorithm::from(block.next_key.algorithm())) {
+            return Err(BlockLimit::InternalSigningAlgorithmNotAllowed.in_block(block_id));
+        }
+    }
+    if block.version.unwrap_or_default() < limits.min_signature_version {
+        return Err(BlockLimit::SignatureVersionTooLow.in_block(block_id));
+    }
+    Ok(())
+}
 
 pub(crate) const THIRD_PARTY_SIGNATURE_VERSION: u32 = 1;
 pub(crate) const DATALOG_3_3_SIGNATURE_VERSION: u32 = 1;
@@ -54,10 +111,24 @@ impl<K: SerializePrivateKey> SerializedBiscuit<K> {
     where
         KP: RootKeyProvider<Key = K::PublicKey>,
     {
-        let deser = SerializedBiscuit::deserialize(
+        Self::from_slice_with_limits(
             slice,
-            ThirdPartyVerificationMode::PreviousSignatureHashing,
-        )?;
+            key_provider,
+            &DeserializationLimits::allow_everything(),
+        )
+    }
+
+    /// deserializes and verifies the token, rejecting it if it does not respect the
+    /// token level limits
+    pub(crate) fn from_slice_with_limits<KP>(
+        slice: &[u8],
+        key_provider: KP,
+        limits: &DeserializationLimits,
+    ) -> Result<Self, error::Format>
+    where
+        KP: RootKeyProvider<Key = K::PublicKey>,
+    {
+        let deser = SerializedBiscuit::deserialize(slice, limits)?;
 
         let root = key_provider.choose(deser.root_key_id)?;
         deser.verify(&root)?;
@@ -65,29 +136,31 @@ impl<K: SerializePrivateKey> SerializedBiscuit<K> {
         Ok(deser)
     }
 
-    pub(crate) fn unsafe_from_slice<KP>(
-        slice: &[u8],
-        key_provider: KP,
-    ) -> Result<Self, error::Format>
-    where
-        KP: RootKeyProvider<Key = K::PublicKey>,
-    {
-        let deser =
-            SerializedBiscuit::deserialize(slice, ThirdPartyVerificationMode::UnsafeLegacy)?;
-
-        let root = key_provider.choose(deser.root_key_id)?;
-        deser.verify_inner(&root, ThirdPartyVerificationMode::UnsafeLegacy)?;
-
-        Ok(deser)
-    }
-
     pub(crate) fn deserialize(
         slice: &[u8],
-        verification_mode: ThirdPartyVerificationMode,
+        limits: &DeserializationLimits,
     ) -> Result<Self, error::Format> {
+        if slice.len() > limits.max_token_size {
+            return Err(TokenLimit::TokenTooLarge.into());
+        }
+
         let data = schema::Biscuit::decode(slice).map_err(|e| {
             error::Format::DeserializationError(format!("deserialization error: {e:?}"))
         })?;
+
+        if data.blocks.len() + 1 > limits.max_blocks {
+            return Err(TokenLimit::TooManyBlocks.into());
+        }
+        match data.proof.content {
+            Some(schema::proof::Content::FinalSignature(_)) if !limits.allow_sealed_tokens => {
+                return Err(TokenLimit::SealedTokensNotAllowed.into());
+            }
+            Some(schema::proof::Content::NextSecret(_)) if !limits.allow_unsealed_tokens => {
+                return Err(TokenLimit::UnsealedTokensNotAllowed.into());
+            }
+            _ => {}
+        }
+        check_signed_block_limits(&data.authority, 0, limits)?;
 
         let next_key: K::PublicKey = convert::public_key_from_proto(&data.authority.next_key)?;
         let mut next_key_algorithm = next_key.algorithm();
@@ -109,22 +182,41 @@ impl<K: SerializePrivateKey> SerializedBiscuit<K> {
         };
 
         let mut blocks = Vec::new();
-        for block in data.blocks {
+        for (i, block) in data.blocks.into_iter().enumerate() {
+            let block_id = i + 1;
+            if block.external_signature.is_some() {
+                if !limits.allow_attenuations_with_external_signatures {
+                    return Err(
+                        BlockLimit::AttenuationsWithExternalSignaturesNotAllowed.in_block(block_id)
+                    );
+                }
+            } else if !limits.allow_attenuations_without_external_signatures {
+                return Err(
+                    BlockLimit::AttenuationsWithoutExternalSignaturesNotAllowed.in_block(block_id)
+                );
+            }
+            check_signed_block_limits(&block, block_id, limits)?;
+
             let next_key: K::PublicKey = convert::public_key_from_proto(&block.next_key)?;
             next_key_algorithm = next_key.algorithm();
 
             let signature = Signature::from_vec(block.signature);
 
             let external_signature = if let Some(ex) = block.external_signature {
-                if verification_mode == ThirdPartyVerificationMode::PreviousSignatureHashing
-                    && block.version != Some(THIRD_PARTY_SIGNATURE_VERSION)
-                {
+                if block.version != Some(THIRD_PARTY_SIGNATURE_VERSION) {
                     return Err(error::Format::DeserializationError(
                         "Unsupported third party block version".to_string(),
                     ));
                 }
 
-                let public_key = convert::public_key_from_proto(&ex.public_key)?;
+                let public_key: K::PublicKey = convert::public_key_from_proto(&ex.public_key)?;
+                if let Some(allowed) = &limits.allowed_external_signing_algorithms {
+                    if !allowed.contains(&public_key.algorithm()) {
+                        return Err(
+                            BlockLimit::ExternalSigningAlgorithmNotAllowed.in_block(block_id)
+                        );
+                    }
+                }
                 let signature = Signature::from_vec(ex.signature);
 
                 Some(ExternalSignature {
@@ -170,48 +262,29 @@ impl<K: SerializePrivateKey> SerializedBiscuit<K> {
         Ok(deser)
     }
 
+    /// parses the blocks of the token, rejecting them if they do not respect the block level
+    /// limits
+    ///
+    /// blocks are parsed in order, each with the symbols and public keys known at that point
+    /// (`symbols`, which is extended with the tables of first party blocks), so a block cannot
+    /// reference symbols or public keys from later blocks
     pub(crate) fn extract_blocks(
         &self,
         symbols: &mut SymbolTable,
-    ) -> Result<(schema::Block, Vec<schema::Block>), error::Token> {
-        let authority = schema::Block::decode(&self.authority.data[..]).map_err(|e| {
-            error::Token::Format(error::Format::BlockDeserializationError(format!(
-                "error deserializing authority block: {e:?}"
-            )))
-        })?;
-
-        symbols.extend(&SymbolTable::from(authority.symbols.clone())?)?;
-
-        for pk in &authority.public_keys {
-            let data = PublicKeyData::from_proto(pk);
-            symbols.public_keys.insert_fallible(&data)?;
-        }
+        limits: &DeserializationLimits,
+    ) -> Result<(Block, Vec<Block>), error::Token> {
+        let authority = parse_block(&self.authority, 0, symbols, &limits.authority)?;
 
         let mut blocks = vec![];
-
-        for block in self.blocks.iter() {
-            let deser = schema::Block::decode(&block.data[..]).map_err(|e| {
-                error::Token::Format(error::Format::BlockDeserializationError(format!(
-                    "error deserializing block: {e:?}"
-                )))
-            })?;
-
-            if block.external_signature.is_none() {
-                symbols.extend(&SymbolTable::from(deser.symbols.clone())?)?;
-                for pk in &deser.public_keys {
-                    let data = PublicKeyData::from_proto(pk);
-                    symbols.public_keys.insert_fallible(&data)?;
-                }
-            }
-
-            blocks.push(deser);
+        for (i, block) in self.blocks.iter().enumerate() {
+            blocks.push(parse_block(block, i + 1, symbols, &limits.attenuations)?);
         }
 
         Ok((authority, blocks))
     }
 
     /// serializes the token
-    pub fn to_proto(&self) -> schema::Biscuit {
+    pub(crate) fn to_proto(&self) -> schema::Biscuit {
         let authority = schema::SignedBlock {
             block: self.authority.data.clone(),
             next_key: convert::public_key_to_proto(&self.authority.next_key),
@@ -442,14 +515,6 @@ impl<K: SerializePrivateKey> SerializedBiscuit<K> {
 
     /// checks the signature on a deserialized token
     pub fn verify<RK: Verify>(&self, root: &RK) -> Result<(), error::Format> {
-        self.verify_inner(root, ThirdPartyVerificationMode::PreviousSignatureHashing)
-    }
-
-    pub(crate) fn verify_inner<RK: Verify>(
-        &self,
-        root: &RK,
-        verification_mode: ThirdPartyVerificationMode,
-    ) -> Result<(), error::Format> {
         //FIXME: try batched signature verification
         let mut previous_signature;
 
@@ -458,19 +523,7 @@ impl<K: SerializePrivateKey> SerializedBiscuit<K> {
         previous_signature = &self.authority.signature;
 
         for block in &self.blocks {
-            let verification_mode = match (block.version, verification_mode) {
-                (0, ThirdPartyVerificationMode::UnsafeLegacy) => {
-                    ThirdPartyVerificationMode::UnsafeLegacy
-                }
-                _ => ThirdPartyVerificationMode::PreviousSignatureHashing,
-            };
-
-            crypto::verify_block_signature(
-                block,
-                current_pub,
-                previous_signature,
-                verification_mode,
-            )?;
+            crypto::verify_block_signature(block, current_pub, previous_signature)?;
             current_pub = &block.next_key;
             previous_signature = &block.signature;
         }
@@ -543,12 +596,6 @@ where
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum ThirdPartyVerificationMode {
-    UnsafeLegacy,
-    PreviousSignatureHashing,
-}
-
 fn block_signature_version<I, RK: Sign, AK: Sign, EK>(
     block_private_key: &RK,
     next_private_key: &AK,
@@ -612,10 +659,9 @@ mod tests {
         if generated != commited {
             println!(
                 "{}",
-                colored_diff::PrettyDifference {
-                    expected: &generated,
-                    actual: &commited
-                }
+                similar::TextDiff::from_lines(&generated, &commited)
+                    .unified_diff()
+                    .header("generated", "commited")
             );
             panic!();
         }
@@ -729,5 +775,154 @@ mod tests {
             1,
             "ed25519 root & next key, first-party block, no new datalog features, previous v1 block"
         );
+    }
+}
+
+#[cfg(test)]
+mod symbol_reference_tests {
+    use prost::Message;
+
+    use crate::error::{Format, Token};
+    use crate::format::schema;
+    use crate::{Biscuit, BlockBuilder, PrivateKey, UnverifiedBiscuit};
+
+    fn edit_block(token: &Biscuit, index: usize, edit: impl FnOnce(&mut schema::Block)) -> Vec<u8> {
+        let mut proto = schema::Biscuit::decode(&token.to_vec().unwrap()[..]).unwrap();
+        let signed = if index == 0 {
+            &mut proto.authority
+        } else {
+            &mut proto.blocks[index - 1]
+        };
+        let mut block = schema::Block::decode(&signed.block[..]).unwrap();
+        edit(&mut block);
+        signed.block = block.encode_to_vec();
+        proto.encode_to_vec()
+    }
+
+    fn block(token: &Biscuit, index: usize) -> schema::Block {
+        let proto = schema::Biscuit::decode(&token.to_vec().unwrap()[..]).unwrap();
+        let signed = if index == 0 {
+            &proto.authority
+        } else {
+            &proto.blocks[index - 1]
+        };
+        schema::Block::decode(&signed.block[..]).unwrap()
+    }
+
+    #[test]
+    fn forward_symbol_references_are_rejected() {
+        let root = PrivateKey::new();
+        let token = Biscuit::builder()
+            .build(&root)
+            .unwrap()
+            .append(BlockBuilder::new().code("check if true;").unwrap())
+            .unwrap()
+            .append(BlockBuilder::new().code("defined_later(1);").unwrap())
+            .unwrap();
+        // the fact stays in the last block, so its name is defined there, and a copy is added
+        // to the first attenuation, which cannot see that block's symbols
+        let fact = block(&token, 2).facts[0].clone();
+        let name = fact.predicate.name;
+        let token = edit_block(&token, 1, |block| block.facts.push(fact));
+
+        assert_eq!(
+            UnverifiedBiscuit::from(&token).unwrap_err(),
+            Token::Format(Format::UnknownSymbol(name))
+        );
+    }
+
+    #[test]
+    fn unknown_symbols_are_rejected() {
+        let root = PrivateKey::new();
+        let token = Biscuit::builder()
+            .code("fact(\"string\");")
+            .unwrap()
+            .build(&root)
+            .unwrap();
+        let token = edit_block(&token, 0, |block| block.symbols.clear());
+
+        assert!(matches!(
+            UnverifiedBiscuit::from(&token).unwrap_err(),
+            Token::Format(Format::UnknownSymbol(_))
+        ));
+    }
+
+    #[test]
+    fn unknown_public_keys_are_rejected() {
+        let root = PrivateKey::new();
+        let token = Biscuit::builder()
+            .build(&root)
+            .unwrap()
+            .append(
+                BlockBuilder::new()
+                    .code("check if true trusting authority;")
+                    .unwrap(),
+            )
+            .unwrap();
+        let token = edit_block(&token, 1, |block| {
+            block.scope.push(schema::Scope {
+                content: Some(schema::scope::Content::PublicKey(0)),
+            })
+        });
+
+        assert_eq!(
+            UnverifiedBiscuit::from(&token).unwrap_err(),
+            Token::Format(Format::UnknownExternalKey)
+        );
+    }
+
+    #[test]
+    fn third_party_blocks_only_see_their_own_symbols() {
+        let root = PrivateKey::new();
+        let token = Biscuit::builder()
+            .code("authority_fact(1);")
+            .unwrap()
+            .build(&root)
+            .unwrap();
+        let external = PrivateKey::new();
+        let third_party_block = token
+            .third_party_request()
+            .unwrap()
+            .create_block(
+                &external,
+                BlockBuilder::new().code("third_party_fact(1);").unwrap(),
+            )
+            .unwrap();
+        let token = token
+            .append_third_party(external.public(), third_party_block)
+            .unwrap();
+
+        let shared_index = block(&token, 1).facts[0].predicate.name;
+        assert_eq!(block(&token, 0).facts[0].predicate.name, shared_index);
+        let token = edit_block(&token, 1, |block| block.symbols.clear());
+
+        assert_eq!(
+            UnverifiedBiscuit::from(&token).unwrap_err(),
+            Token::Format(Format::UnknownSymbol(shared_index))
+        );
+    }
+
+    #[test]
+    fn valid_references_are_accepted() {
+        let root = PrivateKey::new();
+        let trusted = PrivateKey::new();
+        let token = Biscuit::builder()
+            .code(format!(
+                r#"fact("string", {{"key": [1, {{"a"}}]}}); check if fact($x, $y), $x.extern::f($y), [1].any($p -> $p == 1) trusting {};"#,
+                trusted.public()
+            ))
+            .unwrap()
+            .build(&root)
+            .unwrap()
+            .append(
+                BlockBuilder::new()
+                    .code(r#"check if fact("string", $y) trusting authority;"#)
+                    .unwrap(),
+            )
+            .unwrap();
+        let bytes = token.to_vec().unwrap();
+
+        assert!(UnverifiedBiscuit::from(&bytes).is_ok());
+        assert!(Biscuit::from(&bytes, root.public()).is_ok());
     }
 }

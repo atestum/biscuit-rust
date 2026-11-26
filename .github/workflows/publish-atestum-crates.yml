@@ -52,8 +52,8 @@ jobs:
           CRATE: ${{ steps.release.outputs.crate }}
         run: |
           case "$CRATE" in
-            biscuit-auth-atestum) features="serde-error,bwk" ;;
-            biscuit-parser-atestum) features="serde-error" ;;
+            biscuit-auth-atestum) features="serde-types,bwk" ;;
+            biscuit-parser-atestum) features="serde-types" ;;
             *) features="" ;;
           esac
           cargo test -p "$CRATE" ${features:+--features="$features"} --verbose
@@ -79,8 +79,8 @@ jobs:
             exit 0
           fi
           case "$CRATE" in
-            biscuit-auth-atestum) features="serde-error,bwk" ;;
-            biscuit-parser-atestum) features="serde-error" ;;
+            biscuit-auth-atestum) features="serde-types,bwk" ;;
+            biscuit-parser-atestum) features="serde-types" ;;
           esac
           mkdir -p "$RUNNER_TEMP/consumer"
           tar -xzf "target/package/$CRATE-$VERSION.crate" -C "$RUNNER_TEMP/consumer"

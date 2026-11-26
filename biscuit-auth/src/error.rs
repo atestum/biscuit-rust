@@ -13,11 +13,15 @@ use thiserror::Error;
 
 /// the global error type for Biscuit
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde-error", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde-types",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "type", content = "value", rename_all = "snake_case")
+)]
 pub enum Token {
     #[error("internal error")]
     InternalError,
-    #[error("error deserializing or verifying the token")]
+    #[error("error deserializing or verifying the token: {0}")]
     Format(Format),
     #[error("tried to append a block to a sealed token")]
     AppendOnSealed,
@@ -27,7 +31,7 @@ pub enum Token {
     FailedLogic(Logic),
     #[error("error generating Datalog: {0}")]
     Language(biscuit_parser::error::LanguageError),
-    #[error("Reached Datalog execution limits")]
+    #[error("Reached Datalog execution limits: {0}")]
     RunLimit(RunLimit),
     #[error("Cannot convert from Term: {0}")]
     ConversionError(String),
@@ -88,7 +92,11 @@ impl From<Execution> for Token {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde-error", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde-types",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "type", content = "value", rename_all = "snake_case")
+)]
 pub enum Base64Error {
     InvalidByte(usize, u8),
     InvalidLength(usize),
@@ -116,7 +124,11 @@ impl std::fmt::Display for Base64Error {
 /// Errors related to the token's serialization format or cryptographic
 /// signature
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde-error", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde-types",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "type", content = "value", rename_all = "snake_case")
+)]
 pub enum Format {
     #[error("failed verifying the signature")]
     Signature(Signature),
@@ -162,14 +174,142 @@ pub enum Format {
     UnknownExternalKey,
     #[error("the symbol id was not in the table")]
     UnknownSymbol(u64),
+    #[error("the token exceeds the deserialization limits: {0}")]
+    TokenLimit(TokenLimit),
+    #[error("block {block_id} exceeds the deserialization limits: {limit}")]
+    BlockLimit {
+        /// index of the block which does not respect the limits (0 is the authority block)
+        block_id: u32,
+        limit: BlockLimit,
+    },
     #[cfg(feature = "pem")]
     #[error("PKCS8 serialization error")]
     PKCS8(String),
 }
 
+/// Errors that occur when a token as a whole does not respect the [crate::DeserializationLimits]
+/// it was deserialized with
+#[derive(Error, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde-types",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
+#[non_exhaustive]
+pub enum TokenLimit {
+    #[error("the token is too large")]
+    TokenTooLarge,
+    #[error("the token contains too many blocks")]
+    TooManyBlocks,
+    #[error("sealed tokens are not allowed")]
+    SealedTokensNotAllowed,
+    #[error("unsealed tokens are not allowed")]
+    UnsealedTokensNotAllowed,
+}
+
+/// Errors that occur when a block does not respect the [crate::DeserializationLimits] its token was
+/// deserialized with
+#[derive(Error, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde-types",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
+#[non_exhaustive]
+pub enum BlockLimit {
+    #[error("a Datalog block is too large")]
+    BlockTooLarge,
+    #[error("a block contains too many facts")]
+    TooManyFacts,
+    #[error("a block contains too many rules")]
+    TooManyRules,
+    #[error("a block contains too many checks")]
+    TooManyChecks,
+    #[error("a block contains too many symbols")]
+    TooManySymbols,
+    #[error("a block contains too many public keys")]
+    TooManyPublicKeys,
+    #[error("a check contains too many queries")]
+    TooManyQueries,
+    #[error("a rule or query body contains too many predicates")]
+    TooManyPredicates,
+    #[error("a rule or query body contains too many expressions")]
+    TooManyExpressions,
+    #[error("an expression contains too many operations")]
+    TooManyOps,
+    #[error("a fact or predicate contains too many terms")]
+    TooManyTerms,
+    #[error("a name is too long")]
+    NameTooLong,
+    #[error("a string is too long")]
+    StringTooLong,
+    #[error("a bytes value is too long")]
+    BytesTooLong,
+    #[error("a set is too long")]
+    SetTooLong,
+    #[error("an array is too long")]
+    ArrayTooLong,
+    #[error("a map is too long")]
+    MapTooLong,
+    #[error("a block context is too long")]
+    ContextTooLong,
+    #[error("closures are not allowed")]
+    ClosuresNotAllowed,
+    #[error("a block uses a signature version which is too low")]
+    SignatureVersionTooLow,
+    #[error("a block is signed with an algorithm which is not allowed")]
+    InternalSigningAlgorithmNotAllowed,
+    #[error("a block has a third party signature with an algorithm which is not allowed")]
+    ExternalSigningAlgorithmNotAllowed,
+    #[error("a binary operation is not allowed")]
+    BinaryOperationNotAllowed,
+    #[error("a unary operation is not allowed")]
+    UnaryOperationNotAllowed,
+    #[error("an external function is not allowed")]
+    ExternalFunctionNotAllowed,
+    #[error("a term type is not allowed")]
+    TermTypeNotAllowed,
+    #[error("a map key type is not allowed")]
+    MapKeyTypeNotAllowed,
+    #[error("a trusted scope is not allowed")]
+    TrustedScopeNotAllowed,
+    #[error("a check kind is not allowed")]
+    CheckKindNotAllowed,
+    #[error("attenuation blocks with external signatures are not allowed")]
+    AttenuationsWithExternalSignaturesNotAllowed,
+    #[error("attenuation blocks without external signatures are not allowed")]
+    AttenuationsWithoutExternalSignaturesNotAllowed,
+}
+
+impl From<TokenLimit> for Format {
+    fn from(e: TokenLimit) -> Self {
+        Format::TokenLimit(e)
+    }
+}
+
+impl From<TokenLimit> for Token {
+    fn from(e: TokenLimit) -> Self {
+        Token::Format(Format::TokenLimit(e))
+    }
+}
+
+impl BlockLimit {
+    /// attaches the index of the block (0 is the authority block)
+    pub(crate) fn in_block(self, block_id: usize) -> Format {
+        Format::BlockLimit {
+            block_id: block_id as u32,
+            limit: self,
+        }
+    }
+}
+
 /// Signature errors
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde-error", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde-types",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "type", content = "value", rename_all = "snake_case")
+)]
 pub enum Signature {
     #[error("could not parse the signature elements")]
     InvalidFormat,
@@ -181,7 +321,11 @@ pub enum Signature {
 
 /// errors in the Datalog evaluation
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde-error", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde-types",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "type", content = "value", rename_all = "snake_case")
+)]
 pub enum Logic {
     #[error("a rule provided by a block is producing a fact with unbound variables")]
     InvalidBlockRule(u32, String),
@@ -202,7 +346,11 @@ pub enum Logic {
 }
 
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde-error", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde-types",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "type", content = "value", rename_all = "snake_case")
+)]
 pub enum MatchedPolicy {
     #[error("an allow policy matched (policy index: {0})")]
     Allow(usize),
@@ -212,7 +360,11 @@ pub enum MatchedPolicy {
 
 /// check errors
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde-error", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde-types",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "type", content = "value", rename_all = "snake_case")
+)]
 pub enum FailedCheck {
     #[error("{0}")]
     Block(FailedBlockCheck),
@@ -228,7 +380,7 @@ fn display_failed_checks(c: &[FailedCheck]) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde-error", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde-types", derive(serde::Serialize, serde::Deserialize))]
 pub struct FailedBlockCheck {
     pub block_id: u32,
     pub check_id: u32,
@@ -247,7 +399,7 @@ impl Display for FailedBlockCheck {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde-error", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde-types", derive(serde::Serialize, serde::Deserialize))]
 pub struct FailedAuthorizerCheck {
     pub check_id: u32,
     /// pretty print of the rule that failed
@@ -262,7 +414,11 @@ impl Display for FailedAuthorizerCheck {
 
 /// Datalog execution errors
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde-error", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde-types",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "type", content = "value", rename_all = "snake_case")
+)]
 pub enum Execution {
     #[error("Reached Datalog execution limits")]
     RunLimit(RunLimit),
@@ -272,7 +428,11 @@ pub enum Execution {
 
 /// Datalog expression execution failure
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde-error", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde-types",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "type", content = "value", rename_all = "snake_case")
+)]
 pub enum Expression {
     #[error("Unknown symbol")]
     UnknownSymbol(u64),
@@ -296,7 +456,11 @@ pub enum Expression {
 
 /// runtime limits errors
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde-error", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde-types",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "type", content = "value", rename_all = "snake_case")
+)]
 pub enum RunLimit {
     #[error("too many facts generated")]
     TooManyFacts,
@@ -347,5 +511,64 @@ mod tests {
             .to_string(),
             "authorization failed: an allow policy matched (policy index: 0), and the following checks failed: Check n°0 in authorizer: check if false, Check n°0 in block n°0: check if false"
         );
+    }
+
+    #[cfg(feature = "serde-types")]
+    #[test]
+    fn serde_encoding() {
+        use serde_json::{from_value, json, to_value};
+
+        let cases = [
+            (Token::InternalError, json!({ "type": "internal_error" })),
+            (
+                Token::Format(Format::Signature(Signature::InvalidSignature(
+                    "signature error".to_string(),
+                ))),
+                json!({
+                    "type": "format",
+                    "value": {
+                        "type": "signature",
+                        "value": { "type": "invalid_signature", "value": "signature error" },
+                    },
+                }),
+            ),
+            (
+                Token::Format(BlockLimit::TooManyFacts.in_block(1)),
+                json!({
+                    "type": "format",
+                    "value": {
+                        "type": "block_limit",
+                        "value": { "block_id": 1, "limit": "too_many_facts" },
+                    },
+                }),
+            ),
+            (
+                Token::FailedLogic(Logic::Unauthorized {
+                    policy: MatchedPolicy::Allow(0),
+                    checks: vec![FailedCheck::Authorizer(FailedAuthorizerCheck {
+                        check_id: 0,
+                        rule: "check if false".to_string(),
+                    })],
+                }),
+                json!({
+                    "type": "failed_logic",
+                    "value": {
+                        "type": "unauthorized",
+                        "value": {
+                            "policy": { "type": "allow", "value": 0 },
+                            "checks": [{
+                                "type": "authorizer",
+                                "value": { "check_id": 0, "rule": "check if false" },
+                            }],
+                        },
+                    },
+                }),
+            ),
+        ];
+
+        for (error, encoded) in cases {
+            assert_eq!(to_value(&error).unwrap(), encoded);
+            assert_eq!(from_value::<Token>(encoded).unwrap(), error);
+        }
     }
 }

@@ -1,7 +1,7 @@
-# `6.0.0-r2`
+# `6.0.0-r3`
 
-- Fork release based on upstream `main` at aa5a672, whose published version is 6.0.0. The `7.0.0` entries below are upstream's, unreleased at that commit, so this release carries their breaking changes under the 6.0.0 version.
-- Depends on the fork's `biscuit-parser-atestum` 0.2.0-r2 and `biscuit-quote-atestum` 0.3.0-r2, not on the registry copies of upstream's crates. No source changes beyond the package renames.
+- Fork release based on upstream `main` at b86942a (upstream `7.0.0-alpha.4`). The `7.0.0` entries below are upstream's, so this release carries their breaking changes under the fork's `6.0.0-rN` series.
+- Depends on the fork's `biscuit-parser-atestum` 0.2.0-r3 and `biscuit-quote-atestum` 0.3.0-r3, not on the registry copies of upstream's crates. No source changes beyond the package renames.
 - Published as `biscuit-auth-atestum`; the library keeps the `biscuit_auth` import path.
 
 # `7.0.0`
@@ -14,10 +14,14 @@
 - `Term` implements `From<Uuid>` with the `uuid` feature.
 - Scope parameters are `Into<PublicKeyData>` so they can take anything which can be converted into a
   public key (including `&K: SerializePublicKey`).
+- `BlockBuilder` can be serialized to and deserialized from the binary representation of the
+  protobuf `Block` message with `to_vec` and `from_bytes`.
 - `biscuit-auth` and `biscuit-capi` compile for `wasm32-wasip1`: the `Instant` shim based on
   `performance.now()` is now limited to `wasm32-unknown-unknown`, other wasm targets use
   `std::time::Instant`.
 - `Authorizer` now carries a step counter that aborts datalog evaluation after a given number of operations. This is more reliable and finer-grained than the timer approach (#352, #357)
+- `DeserializationLimits` allows rejecting tokens at deserialization time based on various criteria (size, block count, signature algorithms, datalog features) (#360)
+- `Display` for `Biscuit` prints third-party blocks with their own symbol table instead of the token's (Tymofii Pidlisnyi)
 
 ## Breaking changes
 
@@ -36,6 +40,17 @@
   for custom types should implement `From<MyType> for Term` instead.
 - The `set_macro_param` and `set_macro_scope_param` methods are removed; macros now call
   `set_lenient` and `set_scope_lenient`.
+- `TrustedOrigin`'s `Default` implementation changed to match its previous inherent `default`
+  function (#327)
+- `format::schema` types are not re-exported anymore
+- `BiscuitWebKey::expires_at` is now an `Option<time::OffsetDateTime>` instead of an
+  `Option<chrono::DateTime<FixedOffset>>`; the `bwk` feature no longer depends on `chrono`. The
+  serialized format (RFC 3339) is unchanged.
+- The `serde-error` feature is renamed to `serde-types`. In
+  addition to errors, it derives `Serialize` and `Deserialize` for `DeserializationLimits`,
+  `BlockLimits` and the enums they use. When deserializing limits, missing fields default to
+  `allow_everything()` and unknown fields are rejected.
+- Error types’ JSON encoding is now `snake_case`d, enums with data are adjacently-tagged (`type` / `value` fields), and enums without data (`TokenLimit`, `BlockLimit`) are plain strings. This affects the samples file (where results are now `{"type": "ok" | "err", "value": …}`), and dependencies relying on the `serde-types` (formerly `serde-error`) feature.
 
 # `6.0.0`
 

@@ -1,6 +1,6 @@
-# `0.2.0-r2`
+# `0.2.0-r3`
 
-- Fork release based on upstream `main` at aa5a672, where this crate still declares 0.2.0. Its source differs from the published 0.2.0 (upstream moved to nom 8 without a version bump). The `0.3.0` entry below is upstream's and unreleased.
+- Fork release based on upstream `main` at b86942a (upstream `0.3.0-alpha.2`). The `0.3.0` entries below are upstream's, so this release carries their breaking changes under the fork's `0.2.0-rN` series.
 - Published as `biscuit-parser-atestum`; the library keeps the `biscuit_parser` import path.
 
 # `0.3.0`
@@ -11,6 +11,8 @@
 
 - Bump nom version in exported types
 - Update macro codegen to follow biscuit-auth 7.0.0 changes 
+- The `serde-error` feature is renamed to `serde-types`
+- `LanguageError`’s JSON encoding is now `snake_case`d and adjacently-tagged (`type` / `value` fields)
 
 # `0.2.0`
 

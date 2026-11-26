@@ -1,12 +1,12 @@
 [package]
 name = "biscuit-parser-atestum"
-version = "0.2.0-r2"
+version = "0.2.0-r3"
 edition = "2021"
 authors = ["Clément Delafargue <clement@delafargue.name>", "Geoffroy Couprie <contact@geoffroycouprie.com>"]
 description = "Datalog parser used in the biscuit-auth and biscuit-quote crates"
 license = "Apache-2.0"
 documentation = "https://docs.rs/biscuit-parser-atestum"
-homepage = "https://github.com/biscuit-auth/biscuit"
+homepage = "https://github.com/eclipse-biscuit/biscuit"
 repository = "https://github.com/atestum/biscuit-rust"
 
 
@@ -26,5 +26,5 @@ time = {version = "0.3.7", features = ["formatting", "parsing"]}
 [features]
 datalog-macro = []
 pem = []
-# used by biscuit-wasm to serialize errors to JSON
-serde-error = ["serde"]
+# serde support for errors
+serde-types = ["serde"]
